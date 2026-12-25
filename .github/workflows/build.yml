@@ -102,21 +102,27 @@ jobs:
               }
           }
           EOF
+          PKG=$(echo "${{ inputs.app_name }}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/_/g;s/^_//;s/_$//')
+          [ -z "$PKG" ] && PKG=app
+          VCODE=$(echo "${{ inputs.version }}" | awk -F. '{print ($1*10000)+(($2+0)*100)+($3+0)}')
+          [ "$VCODE" -lt 1 ] && VCODE=1
+          echo "Package: com.orya.$PKG versionCode: $VCODE"
           cat > app/build.gradle <<EOF
           apply plugin: "com.android.application"
           android {
               namespace "com.orya.app"
               compileSdk 34
               defaultConfig {
-                  applicationId "com.orya.app"
-                  minSdk 24
+                  applicationId "com.orya.$PKG"
+                  minSdk 21
                   targetSdk 34
-                  versionCode 1
+                  versionCode $VCODE
                   versionName "${{ inputs.version }}"
               }
               buildTypes {
                   release {
                       minifyEnabled false
+                      signingConfig signingConfigs.debug
                   }
               }
           }
