@@ -139,11 +139,25 @@ jobs:
           EOF
           cat > app/src/main/java/com/orya/app/MainActivity.java <<'EOF'
           package com.orya.app;
-          import android.app.Activity;import android.os.Bundle;import android.webkit.*;
+          import android.app.Activity;import android.os.*;import android.webkit.*;import android.util.Base64;import android.widget.Toast;import java.io.*;
           public class MainActivity extends Activity{
+            public class Bridge{
+              @JavascriptInterface public void saveFile(String name,String b64){
+                try{byte[] data=Base64.decode(b64,Base64.DEFAULT);
+                  File dir=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                  File f=new File(dir,name);FileOutputStream o=new FileOutputStream(f);o.write(data);o.close();
+                  runOnUiThread(()->Toast.makeText(MainActivity.this,"Downloaded: "+name,Toast.LENGTH_LONG).show());
+                }catch(Exception e){runOnUiThread(()->Toast.makeText(MainActivity.this,"Download error: "+e.getMessage(),Toast.LENGTH_LONG).show());}
+              }
+            }
             protected void onCreate(Bundle b){super.onCreate(b);
               WebView w=new WebView(this);w.getSettings().setJavaScriptEnabled(true);
-              w.getSettings().setDomStorageEnabled(true);w.setWebViewClient(new WebViewClient());
+              w.getSettings().setDomStorageEnabled(true);
+              w.addJavascriptInterface(new Bridge(),"ORYAAndroid");
+              w.setWebViewClient(new WebViewClient(){
+                public void onPageFinished(WebView v,String u){
+                  v.evaluateJavascript("(function(){if(window.__oryaDl)return;window.__oryaDl=1;var c=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href&&this.href.indexOf('blob:')===0){var n=this.download||'ORYA-APK.zip';fetch(this.href).then(r=>r.blob()).then(b=>{var fr=new FileReader();fr.onload=function(){ORYAAndroid.saveFile(n,fr.result.split(',')[1])};fr.readAsDataURL(b)});return}return c.apply(this,arguments)}})()",null);
+                }});
               setContentView(w);w.loadUrl("file:///android_asset/index.html");}}
           EOF
           gradle wrapper --gradle-version 8.7
