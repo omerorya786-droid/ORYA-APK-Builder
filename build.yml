@@ -1,0 +1,119 @@
+name: ORYA Build APK
+on:
+  workflow_dispatch:
+    inputs:
+      repo_url:
+        description: "GitHub repo or website URL"
+        required: true
+        type: string
+      app_name:
+        description: "App name"
+        required: true
+        default: "ORYA App"
+        type: string
+      version:
+        description: "Version"
+        required: true
+        default: "1.0.0"
+        type: string
+      variant:
+        description: "debug or release"
+        required: true
+        default: "debug"
+        type: choice
+        options: [debug, release]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Get project
+        shell: bash
+        run: |
+          set -e
+          URL="${{ inputs.repo_url }}"
+          if echo "$URL" | grep -qi "github.com"; then
+            git clone --depth 1 "$URL" project
+          else
+            mkdir project
+            echo "$URL" > project/website-url.txt
+          fi
+          if [ -f project/pubspec.yaml ]; then echo "TYPE=flutter" >> $GITHUB_ENV;
+          else echo "TYPE=web" >> $GITHUB_ENV; fi
+      - name: Setup Flutter
+        if: env.TYPE == 'flutter'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build Flutter APK
+        if: env.TYPE == 'flutter'
+        shell: bash
+        run: |
+          set -e
+          cd project
+          flutter pub get
+          flutter build apk --${{ inputs.variant }} --build-name=${{ inputs.version }}
+          mkdir -p ../out
+          cp build/app/outputs/flutter-apk/app-${{ inputs.variant }}.apk "../out/${{ inputs.app_name }}-${{ inputs.version }}.apk"
+      - name: Build Website APK
+        if: env.TYPE == 'web'
+        shell: bash
+        run: |
+          set -e
+          mkdir -p app/src/main/assets app/src/main/java/com/orya/app app/src/main/res/mipmap-xxxhdpi
+          if [ -f project/website-url.txt ]; then
+            URL=$(cat project/website-url.txt)
+            echo "<script>location.replace('$URL')</script>" > app/src/main/assets/index.html
+          elif [ -f project/package.json ]; then
+            cd project && npm install && npm run build --if-present && cd ..
+            cp -r project/dist/* app/src/main/assets/ 2>/dev/null || cp -r project/build/* app/src/main/assets/ 2>/dev/null || cp -r project/* app/src/main/assets/
+          else
+            cp -r project/* app/src/main/assets/ || true
+          fi
+          ICON=$(find project -iname "icon-512.png" -o -iname "icon.png" -o -iname "logo.png" | head -1)
+          if [ -n "$ICON" ]; then cp "$ICON" app/src/main/res/mipmap-xxxhdpi/ic_launcher.png; echo "Icon found: $ICON";
+          else echo "::warning::ICON_MISSING"; python3 -c "from PIL import Image;Image.new('RGB',(512,512),(20,0,40)).save('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png')"; fi
+          printf 'rootProject.name="ORYA"\ninclude ":app"\n' > settings.gradle
+          cat > build.gradle <<'EOF'
+          buildscript{repositories{google();mavenCentral()}dependencies{classpath "com.android.tools.build:gradle:8.5.2"}}
+          allprojects{repositories{google();mavenCentral()}}
+          EOF
+          cat > app/build.gradle <<EOF
+          apply plugin: "com.android.application"
+          android{namespace "com.orya.app";compileSdk 34
+            defaultConfig{applicationId "com.orya.app";minSdk 24;targetSdk 34;versionCode 1;versionName "${{ inputs.version }}"}
+            buildTypes{release{minifyEnabled false}}}
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="${{ inputs.app_name }}" android:icon="@mipmap/ic_launcher" android:usesCleartextTraffic="true">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/orya/app/MainActivity.java <<'EOF'
+          package com.orya.app;
+          import android.app.Activity;import android.os.Bundle;import android.webkit.*;
+          public class MainActivity extends Activity{
+            protected void onCreate(Bundle b){super.onCreate(b);
+              WebView w=new WebView(this);w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);w.setWebViewClient(new WebViewClient());
+              setContentView(w);w.loadUrl("file:///android_asset/index.html");}}
+          EOF
+          gradle wrapper --gradle-version 8.7
+          ./gradlew assemble$(echo ${{ inputs.variant }} | sed 's/./\U&/')
+          mkdir -p out
+          cp app/build/outputs/apk/${{ inputs.variant }}/*.apk "out/${{ inputs.app_name }}-${{ inputs.version }}.apk"
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ORYA-APK
+          path: out/*.apk
