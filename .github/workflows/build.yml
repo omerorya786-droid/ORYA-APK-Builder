@@ -152,12 +152,12 @@ jobs:
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE"/><uses-permission android:name="android.permission.WAKE_LOCK"/>
             <application android:label="${{ inputs.app_name }}" android:icon="@mipmap/ic_launcher" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
-            </application>
+            <service android:name=".BuildService" android:exported="false"/></application>
           </manifest>
           EOF
           cat > app/src/main/java/com/orya/app/MainActivity.java <<'EOF'
@@ -169,6 +169,9 @@ jobs:
             void makeChannel(){if(Build.VERSION.SDK_INT>=26){NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel("orya","ORYA",NotificationManager.IMPORTANCE_HIGH));}}
             void askNotif(){if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0)requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);}
             public class Bridge{
+              @JavascriptInterface public void startBackgroundBuild(){runOnUiThread(()->{Intent i=new Intent(MainActivity.this,BuildService.class);if(Build.VERSION.SDK_INT>=26)startForegroundService(i);else startService(i);});}
+              @JavascriptInterface public void stopBackgroundBuild(){runOnUiThread(()->stopService(new Intent(MainActivity.this,BuildService.class)));}
+              @JavascriptInterface public void updateProgress(int pct,String status){Intent i=new Intent(MainActivity.this,BuildService.class);i.putExtra("pct",pct);i.putExtra("status",status);if(Build.VERSION.SDK_INT>=26)startForegroundService(i);else startService(i);}
               @JavascriptInterface public void requestNotifications(){runOnUiThread(()->{makeChannel();askNotif();toast("Notifications ON");});}
               @JavascriptInterface public void chooseDownloadFolder(){runOnUiThread(()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);startActivityForResult(i,42);});}
               @JavascriptInterface public String getDownloadFolder(){return getSharedPreferences("orya",0).getString("dlName","Downloads");}
@@ -213,9 +216,34 @@ jobs:
               });
               w.setWebViewClient(new WebViewClient(){
                 public void onPageFinished(WebView v,String u){
-                  v.evaluateJavascript("(function(){if(window.__oryaDl)return;window.__oryaDl=1;window.Notification=function(t,o){ORYAAndroid.notify(t,(o&&o.body)||'')};Notification.requestPermission=function(){ORYAAndroid.requestNotifications();return Promise.resolve('granted')};Notification.permission='granted';var c=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href&&this.href.indexOf('blob:')===0){var n=this.download||'ORYA-APK.zip';fetch(this.href).then(r=>r.blob()).then(b=>{var fr=new FileReader();fr.onload=function(){ORYAAndroid.saveFile(n,fr.result.split(',')[1])};fr.readAsDataURL(b)});return}return c.apply(this,arguments)}})()",null);
+                  v.evaluateJavascript("(function(){if(window.__oryaDl)return;window.__oryaDl=1;setInterval(function(){var m=document.body.innerText.match(/(\d{1,3})\s*%/);if(m&&window.ORYAAndroid&&ORYAAndroid.updateProgress)ORYAAndroid.updateProgress(parseInt(m[1]),'ORYA داره می‌سازه')},2000);window.Notification=function(t,o){ORYAAndroid.notify(t,(o&&o.body)||'')};Notification.requestPermission=function(){ORYAAndroid.requestNotifications();return Promise.resolve('granted')};Notification.permission='granted';var c=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href&&this.href.indexOf('blob:')===0){var n=this.download||'ORYA-APK.zip';fetch(this.href).then(r=>r.blob()).then(b=>{var fr=new FileReader();fr.onload=function(){ORYAAndroid.saveFile(n,fr.result.split(',')[1])};fr.readAsDataURL(b)});return}return c.apply(this,arguments)}})()",null);
                 }});
               setContentView(w);w.loadUrl("file:///android_asset/index.html");}
+          }
+          EOF
+          cat > app/src/main/java/com/orya/app/BuildService.java <<'EOF'
+          package com.orya.app;
+          import android.app.*;import android.content.*;import android.os.*;
+          public class BuildService extends Service{
+            PowerManager.WakeLock wl;
+            public IBinder onBind(Intent i){return null;}
+            public void onCreate(){super.onCreate();
+              PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
+              wl=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"orya:build");wl.acquire(10*60*1000L);
+              if(Build.VERSION.SDK_INT>=26){NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel("orya","ORYA",NotificationManager.IMPORTANCE_LOW));}
+            }
+            public int onStartCommand(Intent i,int f,int id){
+              int pct=i!=null?i.getIntExtra("pct",0):0;
+              String st=i!=null&&i.getStringExtra("status")!=null?i.getStringExtra("status"):"ORYA داره می‌سازه";
+              Intent open=new Intent(this,MainActivity.class);
+              PendingIntent pi=PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_IMMUTABLE);
+              Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,"orya"):new Notification.Builder(this);
+              b.setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(st+" "+pct+"%").setContentText("بیرون از اپ هم ادامه داره").setProgress(100,pct,false).setContentIntent(pi).setOngoing(true);
+              startForeground(99,b.build());
+              if(pct>=100)stopSelf();
+              return START_STICKY;
+            }
+            public void onDestroy(){if(wl!=null&&wl.isHeld())wl.release();super.onDestroy();}
           }
           EOF
           gradle wrapper --gradle-version 8.7
