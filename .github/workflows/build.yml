@@ -152,7 +152,7 @@ jobs:
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <application android:label="${{ inputs.app_name }}" android:icon="@mipmap/ic_launcher" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
@@ -162,26 +162,61 @@ jobs:
           EOF
           cat > app/src/main/java/com/orya/app/MainActivity.java <<'EOF'
           package com.orya.app;
-          import android.app.Activity;import android.os.*;import android.webkit.*;import android.util.Base64;import android.widget.Toast;import java.io.*;
+          import android.app.*;import android.content.*;import android.net.Uri;import android.os.*;import android.provider.*;import android.webkit.*;import android.util.Base64;import android.widget.Toast;import java.io.*;
           public class MainActivity extends Activity{
+            WebView w; ValueCallback<Uri[]> fileCb;
+            void toast(String m){runOnUiThread(()->Toast.makeText(this,m,Toast.LENGTH_LONG).show());}
+            void makeChannel(){if(Build.VERSION.SDK_INT>=26){NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel("orya","ORYA",NotificationManager.IMPORTANCE_HIGH));}}
+            void askNotif(){if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0)requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);}
             public class Bridge{
+              @JavascriptInterface public void requestNotifications(){runOnUiThread(()->{makeChannel();askNotif();toast("Notifications ON");});}
+              @JavascriptInterface public void chooseDownloadFolder(){runOnUiThread(()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);startActivityForResult(i,42);});}
+              @JavascriptInterface public String getDownloadFolder(){return getSharedPreferences("orya",0).getString("dlName","Downloads");}
+              @JavascriptInterface public void notify(String title,String body){
+                makeChannel();Intent open=new Intent(MainActivity.this,MainActivity.class);
+                PendingIntent pi=PendingIntent.getActivity(MainActivity.this,0,open,PendingIntent.FLAG_IMMUTABLE);
+                Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(MainActivity.this,"orya"):new Notification.Builder(MainActivity.this);
+                b.setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(title).setContentText(body).setContentIntent(pi).setAutoCancel(true);
+                getSystemService(NotificationManager.class).notify((int)System.currentTimeMillis(),b.build());
+              }
               @JavascriptInterface public void saveFile(String name,String b64){
                 try{byte[] data=Base64.decode(b64,Base64.DEFAULT);
-                  File dir=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                  File f=new File(dir,name);FileOutputStream o=new FileOutputStream(f);o.write(data);o.close();
-                  runOnUiThread(()->Toast.makeText(MainActivity.this,"Downloaded: "+name,Toast.LENGTH_LONG).show());
-                }catch(Exception e){runOnUiThread(()->Toast.makeText(MainActivity.this,"Download error: "+e.getMessage(),Toast.LENGTH_LONG).show());}
+                  String tree=getSharedPreferences("orya",0).getString("dlTree",null);
+                  if(tree!=null){
+                    Uri treeUri=Uri.parse(tree);String docId=DocumentsContract.getTreeDocumentId(treeUri);
+                    Uri parent=DocumentsContract.buildDocumentUriUsingTree(treeUri,docId);
+                    Uri file=DocumentsContract.createDocument(getContentResolver(),parent,"application/zip",name);
+                    OutputStream o=getContentResolver().openOutputStream(file);o.write(data);o.close();
+                  }else{
+                    File dir=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    FileOutputStream o=new FileOutputStream(new File(dir,name));o.write(data);o.close();
+                  }
+                  toast("Downloaded: "+name);notify("ORYA","Downloaded: "+name);
+                }catch(Exception e){toast("Download error: "+e.getMessage());}
               }
             }
-            protected void onCreate(Bundle b){super.onCreate(b);
-              WebView w=new WebView(this);w.getSettings().setJavaScriptEnabled(true);
-              w.getSettings().setDomStorageEnabled(true);
+            protected void onActivityResult(int req,int res,Intent data){super.onActivityResult(req,res,data);
+              if(req==42&&res==RESULT_OK&&data!=null&&data.getData()!=null){Uri u=data.getData();
+                try{getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);}catch(Exception e){}
+                getSharedPreferences("orya",0).edit().putString("dlTree",u.toString()).putString("dlName",u.getLastPathSegment()).apply();
+                toast("Download folder saved");if(w!=null)w.evaluateJavascript("location.reload()",null);
+              }
+              if(req==43){Uri[] r=null;if(res==RESULT_OK&&data!=null){if(data.getClipData()!=null){r=new Uri[data.getClipData().getItemCount()];for(int i=0;i<r.length;i++)r[i]=data.getClipData().getItemAt(i).getUri();}else if(data.getData()!=null)r=new Uri[]{data.getData()};}
+                if(fileCb!=null){fileCb.onReceiveValue(r);fileCb=null;}}
+            }
+            protected void onCreate(Bundle b){super.onCreate(b);makeChannel();askNotif();
+              w=new WebView(this);w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);w.getSettings().setAllowFileAccess(true);
               w.addJavascriptInterface(new Bridge(),"ORYAAndroid");
+              w.setWebChromeClient(new WebChromeClient(){
+                public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> cb,FileChooserParams p){fileCb=cb;Intent i=p.createIntent();i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);try{startActivityForResult(i,43);}catch(Exception e){fileCb=null;return false;}return true;}
+              });
               w.setWebViewClient(new WebViewClient(){
                 public void onPageFinished(WebView v,String u){
-                  v.evaluateJavascript("(function(){if(window.__oryaDl)return;window.__oryaDl=1;var c=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href&&this.href.indexOf('blob:')===0){var n=this.download||'ORYA-APK.zip';fetch(this.href).then(r=>r.blob()).then(b=>{var fr=new FileReader();fr.onload=function(){ORYAAndroid.saveFile(n,fr.result.split(',')[1])};fr.readAsDataURL(b)});return}return c.apply(this,arguments)}})()",null);
+                  v.evaluateJavascript("(function(){if(window.__oryaDl)return;window.__oryaDl=1;window.Notification=function(t,o){ORYAAndroid.notify(t,(o&&o.body)||'')};Notification.requestPermission=function(){ORYAAndroid.requestNotifications();return Promise.resolve('granted')};Notification.permission='granted';var c=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href&&this.href.indexOf('blob:')===0){var n=this.download||'ORYA-APK.zip';fetch(this.href).then(r=>r.blob()).then(b=>{var fr=new FileReader();fr.onload=function(){ORYAAndroid.saveFile(n,fr.result.split(',')[1])};fr.readAsDataURL(b)});return}return c.apply(this,arguments)}})()",null);
                 }});
-              setContentView(w);w.loadUrl("file:///android_asset/index.html");}}
+              setContentView(w);w.loadUrl("file:///android_asset/index.html");}
+          }
           EOF
           gradle wrapper --gradle-version 8.7
           ./gradlew assemble$(echo ${{ inputs.variant }} | sed 's/./\U&/')
